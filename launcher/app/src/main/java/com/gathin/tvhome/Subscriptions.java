@@ -18,20 +18,36 @@ import java.util.Locale;
 
 /**
  * config.xml show_subscriptions: the owner's app subscriptions and when each one expires, kept on this TV only
- * (SharedPreferences "subscriptions"), edited in SubscriptionsActivity and listed on Home's subscriptions card.
+ * (SharedPreferences "subscriptions"), edited in SubscriptionsActivity. Home's subscriptions card lists only those
+ * expiring within DUE_WINDOW_DAYS. Dated society announcements are added here on their own (type "announcement",
+ * one per announcement by its message id, expiring on its last event date); manually added ones are never touched.
  */
 final class Subscriptions {
     static final int[] CYCLES = {0, 1, 3, 6, 12};   // renews every N months; 0 = not set
-    private static final int MAX_ON_HOME = 5;
+    private static final int MAX_ON_HOME = 20;
     private static final int DIM = 0x99FFFFFF;
     private static final int RED = 0xFFF87171;
     private static final int AMBER = 0xFFFBBF24;
 
+    static final String MANUAL = "manual";
+    static final String ANNOUNCEMENT = "announcement";
+
     static final class Item {
         String name = "";
-        LocalDate expires = LocalDate.now().plusMonths(1);
+        LocalDate expires = Announcements.today().plusMonths(1);
         int cycleMonths = 1;
+        /** MANUAL (added on the TV) or ANNOUNCEMENT (from a society announcement, kept in step with it). */
+        String type = MANUAL;
+        /** An announcement's message id, so it's added once. */
+        String sourceId = "";
+        /** An announcement's event dates. */
+        List<LocalDate> eventDates = new ArrayList<>();
     }
+
+    /** The one-line card above the calendar shows a subscription (DUE) expiring within this many days. */
+    static final int DUE_WINDOW_DAYS = 2;
+    /** The subscriptions button turns red while one expires within this many days. */
+    static final int RED_ALERT_DAYS = 5;
 
     private Subscriptions() {
     }
@@ -47,6 +63,10 @@ final class Subscriptions {
                 it.name = o.optString("name");
                 it.expires = LocalDate.parse(o.getString("expires"));
                 it.cycleMonths = o.optInt("cycle", 0);
+                it.type = o.optString("type", MANUAL);
+                it.sourceId = o.optString("source");
+                JSONArray d = o.optJSONArray("dates");
+                for (int j = 0; d != null && j < d.length(); j++) it.eventDates.add(LocalDate.parse(d.getString(j)));
                 items.add(it);
             }
         } catch (Exception ignored) {
@@ -60,8 +80,14 @@ final class Subscriptions {
         JSONArray a = new JSONArray();
         try {
             for (Item it : items) {
-                a.put(new JSONObject().put("name", it.name).put("expires", it.expires.toString())
-                        .put("cycle", it.cycleMonths));
+                JSONObject o = new JSONObject().put("name", it.name).put("expires", it.expires.toString())
+                        .put("cycle", it.cycleMonths);
+                if (!MANUAL.equals(it.type)) {
+                    JSONArray d = new JSONArray();
+                    for (LocalDate date : it.eventDates) d.put(date.toString());
+                    o.put("type", it.type).put("source", it.sourceId).put("dates", d);
+                }
+                a.put(o);
             }
         } catch (Exception ignored) {
             return;
@@ -69,16 +95,77 @@ final class Subscriptions {
         ctx.getSharedPreferences("subscriptions", Context.MODE_PRIVATE).edit().putString("items", a.toString()).apply();
     }
 
-    /** The subscriptions button turns red when one is due within this many days, or is past due. */
-    static final int DUE_SOON_DAYS = 5;
-
+    /** Anything expiring within RED_ALERT_DAYS (the subscriptions button turns red). */
     static boolean dueSoon(Context ctx) {
-        for (Item it : load(ctx)) if (daysLeft(it) <= DUE_SOON_DAYS) return true;
+        return expiringWithin(load(ctx), Announcements.today(), RED_ALERT_DAYS);
+    }
+
+    /** Some item expires between today and today + {@code days}, both included. */
+    static boolean expiringWithin(List<Item> items, LocalDate today, int days) {
+        for (Item it : items) {
+            long d = ChronoUnit.DAYS.between(today, it.expires);
+            if (d >= 0 && d <= days) return true;
+        }
         return false;
     }
 
+    /** Expiring between today and today + DUE_WINDOW_DAYS, both included. */
+    static boolean inWindow(Item it, LocalDate today) {
+        long d = ChronoUnit.DAYS.between(today, it.expires);
+        return d >= 0 && d <= DUE_WINDOW_DAYS;
+    }
+
+    /** Those in the DUE window, soonest first; expired ones and those further out left out. */
+    static List<Item> visible(List<Item> items, LocalDate today) {
+        List<Item> shown = new ArrayList<>();
+        for (Item it : items) if (inWindow(it, today)) shown.add(it);
+        shown.sort((x, y) -> x.expires.compareTo(y.expires));
+        return shown;
+    }
+
+    /**
+     * {@code items} with one ANNOUNCEMENT entry per announcement that still has an event date (created, or updated
+     * in place by its message id: title, last event date as the expiry, all its dates), and the entries of
+     * announcements gone or past removed. MANUAL entries are left exactly as they are.
+     */
+    static List<Item> syncAnnouncements(List<Item> items, List<Announcements.Item> announcements, LocalDate today) {
+        List<Item> out = new ArrayList<>();
+        java.util.Map<String, Announcements.Item> live = new java.util.LinkedHashMap<>();
+        for (Announcements.Item a : announcements) {
+            List<LocalDate> future = new ArrayList<>();
+            for (LocalDate d : a.eventDates) if (!d.isBefore(today)) future.add(d);
+            if (!future.isEmpty() && !a.id.isEmpty()) live.put(a.id, a);
+        }
+        java.util.Set<String> done = new java.util.HashSet<>();
+        for (Item it : items) {
+            if (!ANNOUNCEMENT.equals(it.type)) {
+                out.add(it);                                     // manually added: never touched
+                continue;
+            }
+            Announcements.Item a = live.get(it.sourceId);
+            if (a == null || done.contains(it.sourceId)) continue;   // gone, past, or a duplicate
+            out.add(fromAnnouncement(a, today));
+            done.add(it.sourceId);
+        }
+        for (Announcements.Item a : live.values()) {
+            if (!done.contains(a.id)) out.add(fromAnnouncement(a, today));
+        }
+        return out;
+    }
+
+    private static Item fromAnnouncement(Announcements.Item a, LocalDate today) {
+        Item it = new Item();
+        it.type = ANNOUNCEMENT;
+        it.sourceId = a.id;
+        it.name = a.title;
+        it.cycleMonths = 0;
+        for (LocalDate d : a.eventDates) if (!d.isBefore(today)) it.eventDates.add(d);
+        it.expires = it.eventDates.get(it.eventDates.size() - 1);
+        return it;
+    }
+
     static long daysLeft(Item it) {
-        return ChronoUnit.DAYS.between(LocalDate.now(), it.expires);
+        return ChronoUnit.DAYS.between(Announcements.today(), it.expires);
     }
 
     /** "Today", "Tomorrow", "in 12 days", "Expired yesterday", "Expired 3 days ago". */
@@ -103,7 +190,7 @@ final class Subscriptions {
         return "Every " + months + " months";
     }
 
-    /** Home's card text: a heading, then the soonest few as "Netflix   in 12 days · 15 Nov". */
+    /** Home's card text: a heading, then every subscription, soonest first, as "Netflix   in 12 days · 15 Nov". */
     static CharSequence card(Context ctx) {
         List<Item> items = load(ctx);
         SpannableStringBuilder s = new SpannableStringBuilder();

@@ -9,8 +9,8 @@
     <!-- Frosted pill, tvOS style. -->
     <style name="TopButtonBase">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">42dp</item>
-        <item name="android:layout_marginStart">10dp</item>
+        <item name="android:layout_height">38dp</item>
+        <item name="android:layout_marginStart">7dp</item>
         <item name="android:paddingStart">16dp</item>
         <item name="android:paddingEnd">20dp</item>
         <item name="android:gravity">center</item>
@@ -26,12 +26,12 @@
     </style>
     <style name="TopButton" parent="TopButtonBase" />
 
-    <!-- Icon-only pill: a 42dp circle (pill_bg's 21dp corners) with the 22dp icon centred by even padding. Give it a
-         contentDescription, since there is no text. -->
+    <!-- Icon-only pill: a 38dp circle with the 22dp icon centred by even padding. Give it a contentDescription,
+         since there is no text. -->
     <style name="TopButtonIcon" parent="TopButtonBase">
-        <item name="android:layout_width">42dp</item>
-        <item name="android:paddingStart">10dp</item>
-        <item name="android:paddingEnd">10dp</item>
+        <item name="android:layout_width">38dp</item>
+        <item name="android:paddingStart">8dp</item>
+        <item name="android:paddingEnd">8dp</item>
         <item name="android:drawablePadding">0dp</item>
     </style>
 

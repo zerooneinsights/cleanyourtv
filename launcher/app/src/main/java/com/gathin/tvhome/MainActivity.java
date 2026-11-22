@@ -228,7 +228,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** config.xml show_scorecard: the scorecard drop-down and what fills it. Null when off. */
     private View scorecardCard;
     private CricketScorecard scorecard;
-    /** The subscriptions button, red while a subscription is due within Subscriptions.DUE_SOON_DAYS. */
+    /** The subscriptions button, red while a subscription is due within Subscriptions.DUE_WINDOW_DAYS. */
     private TextView btnSubscriptions;
     private ColorStateList subscriptionsPlainTint;
     /** Set while the subscriptions editor is opening, so the card is still there when it closes. */
@@ -462,8 +462,103 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     };
     /** Keeps the Home clocks moving on Android before 12 when the firmware stops ACTION_TIME_TICK (see ClockRefresh). */
     private ClockRefresh clockRefresh;
+    /** Society announcements kept on the TV with their event dates (Announcements). */
+    private List<Announcements.Item> announcements = new ArrayList<>();
+    /** The day the kept announcements were last cleaned up for (midnight cleanup, India time). */
+    private java.time.LocalDate announcementsDay;
+
+    /** Announcements read again from the society script: kept with their future event dates, subscriptions synced. */
+    private void onAnnouncements(List<Object[]> raw) {
+        java.time.LocalDate today = Announcements.today();
+        List<Announcements.Item> incoming = new ArrayList<>();
+        for (Object[] r : raw) {
+            long received = (Long) r[3];
+            incoming.add(Announcements.from((String) r[0], (String) r[1], (String) r[2],
+                    received > 0 ? Announcements.istDate(received) : today, today));
+        }
+        announcements = Announcements.merge(announcements, incoming, today);
+        Announcements.save(this, announcements);
+        syncAnnouncementSubscriptions(today);
+        updateSubscriptionsAlert();
+    }
+
+    /**
+     * The one-line card's fourth choice, after announcements, subscriptions due and a live cricket score: the society's
+     * newest post, "SOCIETY  Lost and found · X 000 · 4d".
+     */
+    private void onLatestSociety(Object[] latest) {
+        if (cricket == null) return;
+        if (latest == null) {
+            cricket.setFallback(null);
+            return;
+        }
+        String text = (String) latest[0];
+        int dash = text.indexOf(" — ");
+        String title = dash > 0 ? text.substring(0, dash) : text;
+        long mins = Math.max(0, (System.currentTimeMillis() - (Long) latest[2]) / 60_000L);
+        String age = mins < 60 ? mins + "m" : mins < 48 * 60 ? (mins / 60) + "h" : (mins / 1440) + "d";
+        android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder("SOCIETY");
+        s.setSpan(new HomeSpans.Pill(this, 0xFF2563EB, 0, 0xFFFFFFFF, 0.5f), 0, s.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.append("   ").append(title);
+        int start = s.length();
+        String source = (String) latest[1];
+        s.append(source.isEmpty() ? "" : " · " + source).append(" · ").append(age);
+        s.setSpan(new android.text.style.ForegroundColorSpan(0x99FFFFFF), start, s.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        cricket.setFallback(s);
+    }
+
+    /** Once a day (on start and after midnight, India time): past event dates and finished announcements removed. */
+    private void cleanUpAnnouncements() {
+        java.time.LocalDate today = Announcements.today();
+        if (today.equals(announcementsDay)) return;
+        announcementsDay = today;
+        announcements = Announcements.cleanup(Announcements.load(this), today);
+        Announcements.save(this, announcements);
+        syncAnnouncementSubscriptions(today);
+    }
+
+    private void syncAnnouncementSubscriptions(java.time.LocalDate today) {
+        if (!getResources().getBoolean(R.bool.show_subscriptions)) return;
+        Subscriptions.save(this, Subscriptions.syncAnnouncements(Subscriptions.load(this), announcements, today));
+        if (subscriptionsCard != null) subscriptionsCard.setText(Subscriptions.card(this));
+    }
+
+    /**
+     * The one-line card above the calendar: the Upcoming entries (announcements shown today, events within the next
+     * few days, subscriptions due) and a live India score take turns, flipping like the weather line.
+     */
+    private void updateBanner() {
+        if (cricket == null) return;
+        List<CharSequence> lines = new ArrayList<>();
+        for (Upcoming.Entry e : Upcoming.build(announcements, Subscriptions.load(this), Announcements.today())) {
+            lines.add(bannerLine(e));
+        }
+        cricket.setItems(lines);
+    }
+
+    private CharSequence bannerLine(Upcoming.Entry e) {
+        int badge = Upcoming.ANNOUNCEMENT.equals(e.badge) ? 0xFF16A34A
+                : 0xFFDC2626;                                          // EVENT and DUE both red
+        android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder(e.badge);
+        s.setSpan(new HomeSpans.Pill(this, badge, 0, 0xFFFFFFFF, 0.5f), 0, s.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        s.append("   ");
+        int dot = e.text.indexOf(" · ");
+        s.append(dot > 0 ? e.text.substring(0, dot) : e.text);
+        if (dot > 0) {
+            int start = s.length();
+            s.append(e.text.substring(dot));
+            s.setSpan(new android.text.style.ForegroundColorSpan(0x99FFFFFF), start, s.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        return s;
+    }
+
     /** The subscriptions button red while anything is due within the next few days (or past due), else as usual. */
     private void updateSubscriptionsAlert() {
+        updateBanner();
         if (btnSubscriptions == null) return;
         btnSubscriptions.setCompoundDrawableTintList(Subscriptions.dueSoon(this)
                 ? new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF111111, 0xFFFF453A})
@@ -475,7 +570,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         public void run() {
             updateGreeting();
             updatePanel();
-            // Home can stay up for days: a subscription coming within its due window turns the button red then.
+            // Home can stay up for days: after midnight the announcements are cleaned up, and a subscription coming
+            // within its due window turns the button red.
+            cleanUpAnnouncements();
             updateSubscriptionsAlert();
             // The pill follows the network callbacks and each return to Home; only the festive light follows the
             // signal level, so only it needs this minute's binder calls (about 7 ms on the UI thread).
@@ -664,6 +761,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     () -> firstTopButton().requestFocus(),                          // Up from the city tabs
                     () -> focusTile(singleRow ? lastFocused : lastFocused % COLUMNS)); // Down, back to the apps
             if (morePage != null) news.setFullListener(morePage::showNews);   // every headline, on the second page
+            news.setAnnouncementListener(this::onAnnouncements);              // kept, with their event dates
+            news.setLatestSocietyListener(this::onLatestSociety);             // the card's last resort
+            news.setExpandArea(findViewById(R.id.root), findViewById(R.id.homeWidgets),
+                    findViewById(R.id.widgetsTop));                              // OK on a tab: full screen
             // A fixed size: as tall as the cricket and calendar column beside it, so the two end level.
             View newsCard = findViewById(R.id.newsCard);
             View column = findViewById(R.id.rightWidgets);
@@ -1067,13 +1168,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     getResources().getStringArray(R.array.cricket_teams),
                     getResources().getStringArray(R.array.cricket_leagues));
             TextView btnScorecard = findViewById(R.id.btnScorecard);
-            wireDropDown(btnScorecard, scorecardCard, pillKeys, scorecard::open, scorecard::close);
-            // Green while a followed match (India, IPL, WPL) is live, as the live cricket card reads it; else as is.
+            wireDropDown(btnScorecard, scorecardCard, pillKeys, scorecard::open, scorecard::close, scorecard::onKey,
+                    true);
+            // Blue while India plays, green while another followed match (IPL, WPL) is live, as the live cricket card
+            // reads it; else as is.
             if (cricket != null) {
                 ColorStateList plain = btnScorecard.getCompoundDrawableTintList();
                 ColorStateList green = new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}},
                         new int[]{0xFF111111, 0xFF34C759});
-                cricket.setLiveListener(live -> btnScorecard.setCompoundDrawableTintList(live ? green : plain));
+                ColorStateList blue = new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}},
+                        new int[]{0xFF1D4ED8, 0xFF60A5FA});
+                cricket.setLiveListener(live -> btnScorecard.setCompoundDrawableTintList(
+                        live == CricketCard.INDIA_LIVE ? blue : live == CricketCard.FOLLOWED_LIVE ? green : plain));
             }
         }
         TextView btnCalendar = findViewById(R.id.btnCalendar);
@@ -1326,6 +1432,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (returns != null) returns.start();
         if (news != null) news.start();
         if (commute != null) commute.start();
+        cleanUpAnnouncements();
         if (subscriptionsCard != null) subscriptionsCard.setText(Subscriptions.card(this));   // back from editing
         updateSubscriptionsAlert();
         if (gameDay != null) gameDay.start();
@@ -2804,6 +2911,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     private void wireDropDown(TextView button, View card, View.OnKeyListener pillKeys, Runnable onOpen,
                               Runnable onClose) {
+        wireDropDown(button, card, pillKeys, onOpen, onClose, null, false);
+    }
+
+    /**
+     * As above; {@code inner} sees the card's keys first (the scorecard's tabs) and keeps those it takes. With
+     * {@code full} the card grows out of the button to fill Home below the header (ExpandAnim) and folds back into it.
+     */
+    private void wireDropDown(TextView button, View card, View.OnKeyListener pillKeys, Runnable onOpen,
+                              Runnable onClose, java.util.function.IntPredicate inner, boolean full) {
         button.setVisibility(View.VISIBLE);
         button.setOnKeyListener(pillKeys);
         if (iconOnlyButtons) makeIconOnly(button);
@@ -2817,19 +2933,32 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         };
         Runnable hide = () -> {
             if (card.getVisibility() != View.VISIBLE) return;
-            card.setVisibility(View.GONE);
+            if (full) ExpandAnim.hideNow(card);
+            else card.setVisibility(View.GONE);
             onClose.run();
         };
         card.setTag(R.id.drop_down_hide, hide);   // onPause closes every drop-down through this
+        Runnable hideAnimated = !full ? hide : () -> {
+            if (card.getVisibility() != View.VISIBLE) return;
+            onClose.run();
+            ExpandAnim.close(card, ExpandAnim.bounds((View) card.getParent(), button), null);
+        };
         card.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if (r - l != or - ol && card.getVisibility() == View.VISIBLE) align.run();
+            if (!full && r - l != or - ol && card.getVisibility() == View.VISIBLE) align.run();
         });
         button.setOnClickListener(v -> {
             if (card.getVisibility() == View.VISIBLE) {
-                hide.run();
+                hideAnimated.run();
                 return;
             }
             onOpen.run();
+            if (full) {
+                View root = (View) card.getParent();
+                ExpandAnim.open(card, ExpandAnim.bounds(root, button),
+                        ExpandAnim.area(root, findViewById(R.id.homeWidgets), findViewById(R.id.widgetsTop)));
+                card.post(card::requestFocus);
+                return;
+            }
             card.setAlpha(0f);
             card.setVisibility(View.VISIBLE);
             card.post(() -> {
@@ -2840,10 +2969,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
         // Not when OK on the subscriptions card opened its editor over Home.
         card.setOnFocusChangeListener((v, focused) -> {
-            if (!focused && !editingSubscriptions) hide.run();
+            if (!focused && !editingSubscriptions) hideAnimated.run();
         });
         card.setOnKeyListener((v, keyCode, event) -> {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            if (inner != null && inner.test(keyCode)) return true;
             if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_DPAD_UP) {
                 button.requestFocus();
                 return true;
@@ -3354,10 +3484,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         pill.setContentDescription(pill.getText());
         pill.setText(null);
         pill.setMaxWidth(Integer.MAX_VALUE);
-        int pad = Math.round(10 * density);
+        int pad = Math.round(8 * density);
         pill.setPaddingRelative(pad, 0, pad, 0);
         pill.setCompoundDrawablePadding(0);
-        pill.getLayoutParams().width = Math.round(42 * density);
+        pill.getLayoutParams().width = Math.round(38 * density);
     }
 
     // ---- festive skin ------------------------------------------------------------------------------

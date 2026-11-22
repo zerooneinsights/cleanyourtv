@@ -202,6 +202,9 @@ public final class SubscriptionsActivity extends Activity {
             draft.name = it.name;
             draft.expires = it.expires;
             draft.cycleMonths = it.cycleMonths;
+            draft.type = it.type;                 // an announcement's entry stays one when edited
+            draft.sourceId = it.sourceId;
+            draft.eventDates = new java.util.ArrayList<>(it.eventDates);
         }
         name.setText(draft.name);
         appPick = -1;

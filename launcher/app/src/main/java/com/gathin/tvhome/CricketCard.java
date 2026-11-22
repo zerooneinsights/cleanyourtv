@@ -41,15 +41,82 @@ final class CricketCard {
     private final List<String> leagues;
     private HandlerThread thread;
     private volatile Handler bg;
-    /** Told on the main thread after each read whether a followed match is live (the scorecard button's colour). */
-    private java.util.function.Consumer<Boolean> liveListener;
+    /** What the live listener is told: nothing followed live, a followed match live, India playing. */
+    static final int NONE_LIVE = 0, FOLLOWED_LIVE = 1, INDIA_LIVE = 2;
 
-    void setLiveListener(java.util.function.Consumer<Boolean> listener) {
+    /** Told on the main thread after each read what's live (the scorecard button's colour). */
+    private java.util.function.IntConsumer liveListener;
+
+    void setLiveListener(java.util.function.IntConsumer listener) {
         liveListener = listener;
+    }
+
+    /** A line per followed match live (India, India A, IPL…), as last read; empty with none. */
+    private List<CharSequence> scores = new ArrayList<>();
+    /** Announcements, events and subscriptions due, most important first; they take turns with the score. */
+    private List<CharSequence> items = new ArrayList<>();
+    /** Shown only when there's nothing else (the society's latest update). */
+    private CharSequence fallback;
+    /** Which line is showing; like the weather line, the next flips up every TURN_MS. */
+    private int turn;
+    private static final long TURN_MS = 5_000L;
+    private final Runnable next = () -> {
+        turn++;
+        show(true);
+    };
+
+    void setFallback(CharSequence text) {
+        fallback = text;
+        show(false);
+    }
+
+    /** The lines that take turns ahead of the live score (announcements, events, subscriptions due). Main thread. */
+    void setItems(List<CharSequence> lines) {
+        items = new ArrayList<>(lines);
+        show(false);
+    }
+
+    /** Announcements and dues first, then the live score; the society's latest only when there's neither. */
+    private List<CharSequence> lines() {
+        List<CharSequence> all = new ArrayList<>(items);
+        all.addAll(scores);
+        if (all.isEmpty() && fallback != null) all.add(fallback);
+        return all;
+    }
+
+    private void show(boolean flip) {
+        main.removeCallbacks(next);
+        List<CharSequence> all = lines();
+        view.setVisibility(all.isEmpty() ? View.GONE : View.VISIBLE);
+        if (all.isEmpty()) return;
+        int at = Math.floorMod(turn, all.size());
+        CharSequence line = all.get(at);
+        // Several lines take turns, each using the whole width for its details (no count); a single one stays put.
+        if (all.size() > 1 && thread != null) main.postDelayed(next, TURN_MS);
+        if (flip) flipTo(line);
+        else view.setText(line);
+    }
+
+    /** The old line folds away upwards and the new one flips up into place from below (as the weather line). */
+    private void flipTo(CharSequence line) {
+        float d = view.getResources().getDisplayMetrics().density;
+        view.setCameraDistance(8000 * d);
+        view.setPivotY(view.getHeight() / 2f);
+        view.animate().cancel();
+        view.animate().rotationX(-90f).translationY(-6 * d).alpha(0f).setDuration(170).withEndAction(() -> {
+            view.setText(line);
+            view.setRotationX(90f);
+            view.setTranslationY(6 * d);
+            view.animate().rotationX(0f).translationY(0f).alpha(1f).setDuration(240).withEndAction(null).start();
+        }).start();
     }
 
     CricketCard(TextView view, Handler main, String[] teams, String[] leagues) {
         this.view = view;
+        // One line, cut at its end rather than ellipsized: an ellipsis breaks the LIVE / ANNOUNCEMENT / DUE badges.
+        view.setSingleLine(false);
+        view.setMaxLines(1);
+        view.setEllipsize(null);
         this.main = main;
         this.teams = Arrays.asList(teams);
         this.leagues = Arrays.asList(leagues);
@@ -59,6 +126,7 @@ final class CricketCard {
         if (thread != null) return;
         thread = new HandlerThread("cricket");
         thread.start();
+        show(false);                                                      // the lines take turns again
         Handler h = new Handler(thread.getLooper());
         bg = h;
         h.post(new Runnable() {
@@ -67,12 +135,16 @@ final class CricketCard {
                 if (bg != h) return;
                 List<JSONObject[]> live = fetch();
                 if (live != null) {
-                    CharSequence text = live.isEmpty() ? null : format(view.getContext(), live);
+                    List<CharSequence> text = new ArrayList<>();
+                    for (JSONObject[] match : live) {
+                        text.add(format(view.getContext(), java.util.Collections.singletonList(match)));
+                    }
+                    int what = live.isEmpty() ? NONE_LIVE : india(live) ? INDIA_LIVE : FOLLOWED_LIVE;
                     main.post(() -> {
                         if (bg != h) return;
-                        view.setVisibility(text == null ? View.GONE : View.VISIBLE);
-                        if (text != null) view.setText(text);
-                        if (liveListener != null) liveListener.accept(text != null);
+                        scores = text;
+                        show(false);
+                        if (liveListener != null) liveListener.accept(what);
                     });
                 }
                 if (bg == h) h.postDelayed(this, live == null ? RETRY_MS : live.isEmpty() ? IDLE_MS : LIVE_MS);
@@ -82,6 +154,7 @@ final class CricketCard {
 
     void stop() {
         if (thread == null) return;
+        main.removeCallbacks(next);
         bg.removeCallbacksAndMessages(null);
         thread.quit();
         thread = null;
@@ -124,10 +197,22 @@ final class CricketCard {
         }
     }
 
+    /** Whether India (any India side: "India", "India A", "India Women") is in one of the live matches. */
+    private static boolean india(List<JSONObject[]> live) {
+        for (JSONObject[] m : live) {
+            JSONArray comps = m[1].optJSONArray("competitors");
+            for (int i = 0; comps != null && i < comps.length(); i++) {
+                if (CricketScorecard.isIndia(comps.optJSONObject(i).optString("displayName"))) return true;
+            }
+        }
+        return false;
+    }
+
     private boolean hasTeam(JSONObject event) {
         JSONArray comps = event.optJSONArray("competitors");
         for (int i = 0; comps != null && i < comps.length(); i++) {
-            if (teams.contains(comps.optJSONObject(i).optString("displayName"))) return true;
+            String name = comps.optJSONObject(i).optString("displayName");
+            if (teams.contains(name) || CricketScorecard.isIndia(name)) return true;   // India A, Women, U-19 too
         }
         return false;
     }
@@ -159,10 +244,11 @@ final class CricketCard {
             }
         }
         start = s.length();
-        String title = event.optString("title");
-        if (!title.isEmpty()) s.append(" · ").append(title);
+        // The state ("Stumps", "Drinks", "Lunch") before the match's name, so a long line loses the name, not it.
         String state = event.optString("summary");
         if (!state.isEmpty() && !"Live".equals(state)) s.append(" · ").append(state);
+        String title = event.optString("title");
+        if (!title.isEmpty()) s.append(" · ").append(title);
         s.setSpan(new ForegroundColorSpan(DIM), start, s.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         if (live.size() > 1) {
             start = s.length();

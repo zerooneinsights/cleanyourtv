@@ -90,6 +90,53 @@ final class NewsCard {
     private static final class Story {
         String title, source;
         long time;
+        /** The script flagged it ("announcement": true): shown in green, its tab in red. */
+        boolean announcement;
+    }
+
+    private static final int ANNOUNCEMENT = 0xFF4ADE80;
+    /** A tab with an announcement in it: red text, dark on the white pill while focused. */
+    private static final ColorStateList ALERT_TAB = new ColorStateList(new int[][]{
+            {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
+            new int[]{0xFFDC2626, 0xFFFF6B6B, 0xFFF87171});
+    private ColorStateList plainTab;
+
+    /**
+     * Told on the main thread with the society script's announcements, each {id, title, body, received (ms)},
+     * whenever they're read again (Home keeps them with their event dates).
+     */
+    private java.util.function.Consumer<List<Object[]>> announcementListener;
+    /** The last "announcements" list read (bg thread writes, main thread hands it on). */
+    private volatile List<Object[]> rawAnnouncements;
+
+    void setAnnouncementListener(java.util.function.Consumer<List<Object[]>> listener) {
+        announcementListener = listener;
+    }
+
+    /** Told on the main thread with the society's newest post as {text, source, time}, or null with none. */
+    private java.util.function.Consumer<Object[]> latestSocietyListener;
+    /** Which place is the society (its link answers with "announcements"); -1 until read. */
+    private volatile int societyPlace = -1;
+
+    void setLatestSocietyListener(java.util.function.Consumer<Object[]> listener) {
+        latestSocietyListener = listener;
+    }
+
+    /** Red tabs where there's an announcement in the posts; the announcement list to Home. */
+    private void updateAnnouncements() {
+        for (int i = 0; i < places.size() && i < tabs.size(); i++) {
+            boolean any = false;
+            for (Story s : stories.get(i)) any |= s.announcement;
+            tabs.get(i).setTextColor(any ? ALERT_TAB : plainTab);
+        }
+        List<Object[]> raw = rawAnnouncements;
+        if (announcementListener != null && raw != null) announcementListener.accept(raw);
+        int society = societyPlace;
+        if (latestSocietyListener != null && society >= 0 && society < stories.size()) {
+            Story newest = null;
+            for (Story s : stories.get(society)) if (newest == null || s.time > newest.time) newest = s;
+            latestSocietyListener.accept(newest == null ? null : new Object[]{newest.title, newest.source, newest.time});
+        }
     }
 
     private final LinearLayout card;
@@ -143,9 +190,12 @@ final class NewsCard {
             TextView tab = text(ctx, places.get(i).label, 12, medium, 0);
             tab.setPadding(Math.round(9 * d), Math.round(5 * d), Math.round(9 * d), Math.round(5 * d));
             tab.setFocusable(true);
-            tab.setTextColor(new ColorStateList(new int[][]{
-                    {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
-                    new int[]{0xFF111111, 0xFFFFFFFF, DIM}));
+            if (plainTab == null) {
+                plainTab = new ColorStateList(new int[][]{
+                        {android.R.attr.state_focused}, {android.R.attr.state_selected}, {}},
+                        new int[]{0xFF111111, 0xFFFFFFFF, DIM});
+            }
+            tab.setTextColor(plainTab);
             StateListDrawable states = new StateListDrawable();
             states.addState(new int[]{android.R.attr.state_focused}, pill(0xFFFFFFFF, d));
             states.addState(new int[]{android.R.attr.state_selected}, pill(0x33FFFFFF, d));
@@ -170,6 +220,10 @@ final class NewsCard {
                         return index == 0;                       // stay on the row at its ends
                     case KeyEvent.KEYCODE_DPAD_RIGHT:
                         return index == places.size() - 1;
+                    case KeyEvent.KEYCODE_DPAD_CENTER:
+                    case KeyEvent.KEYCODE_ENTER:
+                    case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                        return expand();
                     default:
                         return false;
                 }
@@ -271,7 +325,9 @@ final class NewsCard {
                         if (bg != h) return;
                         stories.set(at, found);
                         if (at == selected) draw();
+                        if (at == selected && expanded) drawBig();
                         notifyFull();
+                        updateAnnouncements();
                     });
                 }
                 if (bg == h) h.postDelayed(this, failed ? RETRY_MS : REFRESH_MS);
@@ -304,6 +360,7 @@ final class NewsCard {
     }
 
     void stop() {
+        collapse(false);
         if (thread == null) return;
         main.removeCallbacks(postTick);
         bg.removeCallbacksAndMessages(null);
@@ -372,7 +429,7 @@ final class NewsCard {
             Story s = list.get(page[0] + i);
             row.setVisibility(View.VISIBLE);
             headlines[i].setMaxLines(POST_PAGE_LINES);
-            headlines[i].setTextColor(TEXT);
+            headlines[i].setTextColor(s.announcement ? ANNOUNCEMENT : TEXT);
             String meta = meta(s.source, age(now - s.time));
             headlines[i].setText(withMeta(postText(s), meta, Integer.MAX_VALUE));
         }
@@ -389,6 +446,237 @@ final class NewsCard {
         b.setSpan(new android.text.style.RelativeSizeSpan(0.82f), start, b.length(),
                 android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return b;
+    }
+
+    // ---- the full-screen view ----------------------------------------------------------------------
+
+    /** Where the full view opens: Home's root, the widget area it spans and the row it starts at. */
+    private android.widget.FrameLayout expandRoot;
+    private View expandWidths, expandTop;
+    private LinearLayout big, bigTabs, bigLeft, bigRight, bigCols;
+    private TextView bigPageLabel;
+    private boolean expanded;
+    private int bigPage;
+
+    /** Lets OK on a tab open the chosen place full screen over the other cards. */
+    void setExpandArea(android.widget.FrameLayout root, View widths, View top) {
+        expandRoot = root;
+        expandWidths = widths;
+        expandTop = top;
+    }
+
+    /**
+     * Grows the card over Home (the cricket line, calendar, commute and markets) to show the chosen place's stories
+     * whole, in two columns, a page at a time with its count. Left / Right change place, Down / Up turn the pages,
+     * OK or Back fold it back. False when there's nowhere to open it.
+     */
+    private boolean expand() {
+        if (expandRoot == null || places.isEmpty()) return false;
+        if (big == null) buildBig();
+        expanded = true;
+        bigPage = 0;
+        drawBigTabs();
+        bigLeft.removeAllViews();
+        bigRight.removeAllViews();
+        ExpandAnim.open(big, ExpandAnim.bounds(expandRoot, card), ExpandAnim.area(expandRoot, expandWidths, expandTop));
+        big.post(() -> {
+            big.requestFocus();
+            drawBig();
+        });
+        return true;
+    }
+
+    /** Folds the full view back into the card (at once with {@code animate} false) and focuses the chosen tab. */
+    private void collapse(boolean animate) {
+        if (!expanded || big == null) return;
+        expanded = false;
+        if (animate) {
+            ExpandAnim.close(big, ExpandAnim.bounds(expandRoot, card), null);
+            if (selected < tabs.size()) tabs.get(selected).requestFocus();
+        } else {
+            ExpandAnim.hideNow(big);
+        }
+    }
+
+    private void buildBig() {
+        Context ctx = card.getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        big = new LinearLayout(ctx);
+        big.setOrientation(LinearLayout.VERTICAL);
+        big.setBackgroundResource(R.drawable.widget_card_focus);
+        big.setElevation(14 * d);
+        int pad = Math.round(22 * d);
+        big.setPadding(pad, Math.round(16 * d), pad, Math.round(12 * d));
+        big.setFocusable(true);
+        big.setVisibility(View.GONE);
+        big.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) {
+                return keyCode != KeyEvent.KEYCODE_HOME;
+            }
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT: {
+                    int next = Math.max(0, Math.min(places.size() - 1,
+                            selected + (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1)));
+                    if (next != selected) {
+                        select(next);
+                        bigPage = 0;
+                        drawBigTabs();
+                        drawBig();
+                    }
+                    return true;
+                }
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                case KeyEvent.KEYCODE_DPAD_UP: {
+                    int step = keyCode == KeyEvent.KEYCODE_DPAD_DOWN ? 1 : -1;
+                    int pages = bigPages().size();
+                    int next = Math.max(0, Math.min(pages - 1, bigPage + step));
+                    if (next != bigPage) {
+                        bigPage = next;
+                        drawBig();
+                    }
+                    return true;
+                }
+                case KeyEvent.KEYCODE_BACK:
+                case KeyEvent.KEYCODE_DPAD_CENTER:
+                case KeyEvent.KEYCODE_ENTER:
+                case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                    collapse(true);
+                    return true;
+                default:
+                    return false;
+            }
+        });
+        bigTabs = new LinearLayout(ctx);
+        bigTabs.setOrientation(LinearLayout.HORIZONTAL);
+        big.addView(bigTabs);
+        bigCols = new LinearLayout(ctx);
+        bigCols.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams colsLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        colsLp.topMargin = Math.round(14 * d);
+        big.addView(bigCols, colsLp);
+        bigLeft = new LinearLayout(ctx);
+        bigLeft.setOrientation(LinearLayout.VERTICAL);
+        bigRight = new LinearLayout(ctx);
+        bigRight.setOrientation(LinearLayout.VERTICAL);
+        bigCols.addView(bigLeft, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        View gap = new View(ctx);
+        gap.setBackgroundColor(0x1FFFFFFF);
+        LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(Math.max(1, Math.round(d)),
+                LinearLayout.LayoutParams.MATCH_PARENT);
+        gapLp.setMargins(Math.round(16 * d), 0, Math.round(16 * d), 0);
+        bigCols.addView(gap, gapLp);
+        bigCols.addView(bigRight, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        bigPageLabel = text(ctx, "", 12, null, 0x99FFFFFF);
+        bigPageLabel.setGravity(Gravity.END);
+        big.addView(bigPageLabel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+        expandRoot.addView(big);
+    }
+
+    private void drawBigTabs() {
+        Context ctx = card.getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        bigTabs.removeAllViews();
+        for (int i = 0; i < places.size(); i++) {
+            boolean chosen = i == selected;
+            boolean alert = false;
+            for (Story st : stories.get(i)) alert |= st.announcement;
+            TextView t = text(ctx, places.get(i).label, 16, null,
+                    chosen ? (alert ? 0xFFDC2626 : 0xFF111111) : alert ? 0xFFF87171 : DIM);
+            t.setPadding(Math.round(14 * d), Math.round(6 * d), Math.round(14 * d), Math.round(6 * d));
+            if (chosen) t.setBackground(pill(0xFFFFFFFF, d));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(Math.round(6 * d));
+            bigTabs.addView(t, lp);
+        }
+    }
+
+    /** One story as the full view shows it: the whole text, its source and age after it; announcements in green. */
+    private View bigItem(Story st, long now, boolean first) {
+        Context ctx = card.getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        LinearLayout item = new LinearLayout(ctx);
+        item.setOrientation(LinearLayout.VERTICAL);
+        if (!first) {
+            View rule = new View(ctx);
+            rule.setBackgroundColor(0x1FFFFFFF);
+            item.addView(rule, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                    Math.max(1, Math.round(d))));
+        }
+        TextView t = text(ctx, "", 16, null, st.announcement ? ANNOUNCEMENT : TEXT);
+        t.setSingleLine(false);
+        t.setMaxLines(Integer.MAX_VALUE);
+        t.setEllipsize(null);
+        t.setLineSpacing(3 * d, 1f);
+        t.setText(withMeta(st.title, meta(st.source, age(now - st.time)), Integer.MAX_VALUE));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Math.round((first ? 2 : 12) * d);
+        tlp.bottomMargin = Math.round(12 * d);
+        item.addView(t, tlp);
+        return item;
+    }
+
+    /** The chosen place's stories split into pages: each page {first, inLeft, inRight}, by measuring them. */
+    private List<int[]> bigPages() {
+        List<int[]> pages = new ArrayList<>();
+        List<Story> list = stories.get(selected);
+        int colW = bigLeft.getWidth(), colH = bigCols.getHeight();
+        if (list.isEmpty() || colW <= 0 || colH <= 0) {
+            pages.add(new int[]{0, list.size(), 0});
+            return pages;
+        }
+        long now = System.currentTimeMillis();
+        int widthSpec = View.MeasureSpec.makeMeasureSpec(colW, View.MeasureSpec.EXACTLY);
+        int heightSpec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        int i = 0;
+        while (i < list.size()) {
+            int first = i;
+            int[] counts = new int[2];
+            for (int col = 0; col < 2 && i < list.size(); col++) {
+                int used = 0;
+                while (i < list.size()) {
+                    View v = bigItem(list.get(i), now, counts[col] == 0);
+                    v.measure(widthSpec, heightSpec);
+                    int h = v.getMeasuredHeight();
+                    if (counts[col] > 0 && used + h > colH) break;
+                    used += h;
+                    counts[col]++;
+                    i++;
+                }
+            }
+            pages.add(new int[]{first, counts[0], counts[1]});
+        }
+        return pages;
+    }
+
+    private void drawBig() {
+        if (!expanded || big == null) return;
+        if (bigCols.getHeight() <= 0) {
+            big.post(this::drawBig);                   // sized on the next layout
+            return;
+        }
+        drawBigTabs();
+        bigLeft.removeAllViews();
+        bigRight.removeAllViews();
+        List<Story> list = stories.get(selected);
+        if (list.isEmpty()) {
+            bigLeft.addView(text(card.getContext(), "No recent news", 16, null, DIM));
+            bigPageLabel.setText("OK or Back to close");
+            return;
+        }
+        List<int[]> pages = bigPages();
+        bigPage = Math.max(0, Math.min(pages.size() - 1, bigPage));
+        int[] page = pages.get(bigPage);
+        long now = System.currentTimeMillis();
+        for (int k = 0; k < page[1]; k++) bigLeft.addView(bigItem(list.get(page[0] + k), now, k == 0));
+        for (int k = 0; k < page[2]; k++) {
+            bigRight.addView(bigItem(list.get(page[0] + page[1] + k), now, k == 0));
+        }
+        String count = pages.size() > 1 ? (bigPage + 1) + "/" + pages.size() + "   ▲▼ pages   ·   " : "";
+        bigPageLabel.setText(count + list.size() + (list.size() == 1 ? " item" : " items") + "   ·   OK or Back to close");
     }
 
     /** Focus the chosen tab (Up from the apps under the card); false with no places. */
@@ -456,7 +744,9 @@ final class NewsCard {
             while (first < bytes.length && Character.isWhitespace(bytes[first])) first++;
             if (first < bytes.length && bytes[first] == '{') {
                 p.posts = true;
-                return posts(new String(bytes, "UTF-8"));
+                String json = new String(bytes, "UTF-8");
+                if (json.contains("\"announcements\"")) societyPlace = places.indexOf(p);   // the society's link
+                return posts(json);
             }
             Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder()
                     .parse(new java.io.ByteArrayInputStream(bytes));
@@ -514,25 +804,80 @@ final class NewsCard {
 
     /** {"posts":[{"handle","text","time"(ms),..}]}: newest first, excluded phrases dropped. */
     private List<Story> posts(String json) throws org.json.JSONException {
-        org.json.JSONArray list = new org.json.JSONObject(json).optJSONArray("posts");
+        org.json.JSONObject root = new org.json.JSONObject(json);
+        org.json.JSONArray anns = root.optJSONArray("announcements");
+        // Each announcement's full text by its title, to tell old ones (nothing ahead) from current ones.
+        java.util.Map<String, String> bodies = new java.util.HashMap<>();
+        if (anns != null) {
+            List<Object[]> raw = new ArrayList<>();
+            for (int i = 0; i < anns.length(); i++) {
+                org.json.JSONObject a = anns.optJSONObject(i);
+                if (a == null || a.optString("id").isEmpty()) continue;
+                raw.add(new Object[]{a.optString("id"), a.optString("title"), a.optString("body"), a.optLong("received")});
+                bodies.put(a.optString("title").trim(), a.optString("body"));
+            }
+            rawAnnouncements = raw;
+        }
+        org.json.JSONArray list = root.optJSONArray("posts");
         List<Story> out = new ArrayList<>();
         for (int i = 0; list != null && i < list.length(); i++) {
             org.json.JSONObject post = list.optJSONObject(i);
             if (post == null) continue;
-            String text = post.optString("text").trim();
+            String text = withoutLinks(post.optString("text"));
             if (text.isEmpty() || excluded(text)) continue;
             Story s = new Story();
             s.title = text;
             s.source = post.optString("handle");
+            s.announcement = post.optBoolean("announcement");
             // The post's own time from its x.com link (the status ID carries it to the millisecond); the email's
             // date only without one, as the emails' layout varies and some carry no date at all.
             long fromLink = statusTime(post.optString("link"));
             s.time = fromLink > 0 ? fromLink : post.optLong("time");
+            if (s.announcement && stale(s.time, bodyFor(text, bodies), System.currentTimeMillis())) continue;
             out.add(s);
         }
-        out.sort((a, b) -> Long.compare(b.time, a.time));
-        // At most MAX_POSTS, the newest; older ones are skipped.
+        // Announcements first whatever their age, then the rest newest first.
+        out.sort((a, b) -> a.announcement != b.announcement ? (a.announcement ? -1 : 1) : Long.compare(b.time, a.time));
+        // At most MAX_POSTS; the oldest are skipped.
         return out.size() > MAX_POSTS ? new ArrayList<>(out.subList(0, MAX_POSTS)) : out;
+    }
+
+    /**
+     * A post's text without web links (a digest's tracking links, "&lt;https://…&gt;" or bare), and without a " — "
+     * left dangling where one was.
+     */
+    static String withoutLinks(String text) {
+        return text.replaceAll("<\\s*https?://[^>]*>", " ")
+                .replaceAll("https?://\\S+", " ")
+                .replaceAll("\\s+", " ")
+                .replaceAll("\\s*—\\s*—\\s*", " — ")
+                .replaceAll("\\s*—\\s*$", "")
+                .trim();
+    }
+
+    /** An announcement older than this shows only while one of its dates is still ahead. */
+    static final long ANNOUNCEMENT_FRESH_MS = 7L * 24 * 60 * 60 * 1000;
+
+    /**
+     * An old announcement with nothing left ahead (an August AGM forwarded again this week): posted more than
+     * seven days ago and no date in its text from today on.
+     */
+    static boolean stale(long posted, String body, long now) {
+        if (posted <= 0 || now - posted <= ANNOUNCEMENT_FRESH_MS) return false;
+        java.time.LocalDate today = Announcements.istDate(now);
+        for (java.time.LocalDate d : AnnouncementDates.parse(body, Announcements.istDate(posted))) {
+            // A date without a year that had passed when posted rolls to next year; that's not a date ahead.
+            if (!d.isBefore(today) && d.isBefore(Announcements.istDate(posted).plusMonths(6))) return false;
+        }
+        return true;
+    }
+
+    /** The announcement's full text for a post ("Title — text"), else the post's own text. */
+    private static String bodyFor(String text, java.util.Map<String, String> bodies) {
+        for (java.util.Map.Entry<String, String> e : bodies.entrySet()) {
+            if (!e.getKey().isEmpty() && text.startsWith(e.getKey())) return e.getValue() + " " + text;
+        }
+        return text;
     }
 
     private static String child(Element item, String tag) {
