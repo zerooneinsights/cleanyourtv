@@ -228,6 +228,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** config.xml show_scorecard: the scorecard drop-down and what fills it. Null when off. */
     private View scorecardCard;
     private CricketScorecard scorecard;
+
+    // The top bar's optional icons: the scorecard while a followed match is live, the network while it's down, the
+    // calendar never; the dots button shows them all until focus leaves the bar.
+    private TextView btnMore;
+    private View btnCalendarView, btnScorecardView;
+    private boolean calendarWanted, scorecardWanted, wifiWanted;
+    private boolean cricketLive, networkDown, topRevealed;
     /** The subscriptions button, red while a subscription is due within Subscriptions.DUE_WINDOW_DAYS. */
     private TextView btnSubscriptions;
     private ColorStateList subscriptionsPlainTint;
@@ -1178,8 +1185,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         new int[]{0xFF111111, 0xFF34C759});
                 ColorStateList blue = new ColorStateList(new int[][]{{android.R.attr.state_focused}, {}},
                         new int[]{0xFF1D4ED8, 0xFF60A5FA});
-                cricket.setLiveListener(live -> btnScorecard.setCompoundDrawableTintList(
-                        live == CricketCard.INDIA_LIVE ? blue : live == CricketCard.FOLLOWED_LIVE ? green : plain));
+                cricket.setLiveListener(live -> {
+                    btnScorecard.setCompoundDrawableTintList(
+                            live == CricketCard.INDIA_LIVE ? blue : live == CricketCard.FOLLOWED_LIVE ? green : plain);
+                    onCricketLive(live != CricketCard.NONE_LIVE);   // and only shows while one is
+                });
             }
         }
         TextView btnCalendar = findViewById(R.id.btnCalendar);
@@ -1195,7 +1205,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             calendarCard.setOnKeyListener((v, keyCode, event) -> {
                 if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
                 if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                    btnCalendar.requestFocus();
+                    View up = btnCalendar.getVisibility() == View.VISIBLE ? btnCalendar
+                            : btnSubscriptions != null && btnSubscriptions.getVisibility() == View.VISIBLE
+                            ? btnSubscriptions : btnSettings;
+                    up.requestFocus();
                     return true;
                 }
                 if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
@@ -1206,6 +1219,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             });
         }
         for (View button : topAppButtons) button.setOnKeyListener(pillKeys);
+        setUpTopMore(pillKeys);
         if (advancedEffects) {
             List<View> pills = new ArrayList<>(Arrays.asList(btnInputs, btnWifi, btnVpn, btnReorder, btnLibraryTop,
                     btnCalendar, btnSettings));
@@ -1612,6 +1626,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
         }
         editingSubscriptions = false;
+        if (topRevealed) {
+            topRevealed = false;
+            if (btnMore != null) btnMore.setRotation(0f);
+            applyTopIcons(false);
+        }
         OverlayClockService.setHomeVisible(false);
         // No UP reaches a paused Home, so a vendor-key hold it saw go down would still open its app later.
         // Only Home's own share is dropped: a key service that saw the same DOWN keeps its hold.
@@ -3409,6 +3428,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // With a VPN app configured, a VPN that is down matters too: show a red "VPN off" capsule then.
         boolean vpnDown = !vpn && online && !vpnApp.isEmpty();
         if (vpnPill) updateVpnPill(vpn);
+        onNetworkState(!online || !validated);
         if ((vpn || vpnDown) && !vpnPill) {
             // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
             String badge = getString(vpn ? R.string.vpn : R.string.vpn_off);
@@ -3478,6 +3498,113 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean libraryFromTopBar;
     /** The open library came from the VPN pill (vpn_pill, no VPN app): closing it returns there while the pill still shows. */
     private boolean libraryFromVpnPill;
+
+    // ---- the top bar's optional icons ------------------------------------------------------------
+
+    /**
+     * The dots button at the start of the top bar. Calendar, scorecard and network icons stay hidden (the scorecard
+     * shows itself while a followed match is live, the network while it's down); OK on the dots pops them all in,
+     * one after another, and they fold away again once focus leaves the bar or Home.
+     */
+    private void setUpTopMore(View.OnKeyListener pillKeys) {
+        LinearLayout bar = findViewById(R.id.topButtons);
+        btnCalendarView = findViewById(R.id.btnCalendar);
+        btnScorecardView = findViewById(R.id.btnScorecard);
+        calendarWanted = agenda != null;
+        scorecardWanted = scorecard != null;
+        wifiWanted = btnWifi.getVisibility() == View.VISIBLE;      // network_pill on and not folded into a menu
+        if (!calendarWanted && !scorecardWanted && !wifiWanted) return;
+        btnMore = new TextView(this, null, 0, R.style.TopButtonIcon);
+        btnMore.setId(View.generateViewId());
+        btnMore.setContentDescription("More");
+        btnMore.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_more_dots, 0, 0, 0);
+        btnMore.setGravity(Gravity.CENTER);
+        btnMore.setFocusable(true);
+        btnMore.setClickable(true);
+        btnMore.setNextFocusDownId(R.id.grid);
+        int size = Math.round(38 * density);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(size, size);
+        lp.setMarginStart(Math.round(7 * density));
+        btnMore.setOnKeyListener(pillKeys);
+        btnMore.setOnClickListener(v -> setTopRevealed(!topRevealed));
+        boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
+        bar.addView(btnMore, rtl ? bar.getChildCount() : 0, lp);
+        // Focus leaving the bar (and not into a card it dropped down) folds the shown icons away.
+        bar.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+            if (!topRevealed || newFocus == null) return;
+            if (newFocus.getParent() == bar || newFocus == scorecardCard || newFocus == subscriptionsCard) return;
+            setTopRevealed(false);
+        });
+        applyTopIcons(false);
+    }
+
+    private void setTopRevealed(boolean revealed) {
+        if (btnMore == null || topRevealed == revealed) return;
+        topRevealed = revealed;
+        btnMore.animate().rotation(revealed ? 90f : 0f).setDuration(260)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        applyTopIcons(true);
+    }
+
+    private void onCricketLive(boolean live) {
+        if (cricketLive == live) return;
+        cricketLive = live;
+        applyTopIcons(true);
+    }
+
+    private void onNetworkState(boolean down) {
+        if (networkDown == down) return;
+        networkDown = down;
+        applyTopIcons(true);
+    }
+
+    private void applyTopIcons(boolean animate) {
+        if (btnMore == null) return;
+        int delay = 0;
+        delay = showTopIcon(btnScorecardView, scorecardWanted && (topRevealed || cricketLive), animate, delay);
+        delay = showTopIcon(btnCalendarView, calendarWanted && topRevealed, animate, delay);
+        showTopIcon(btnWifi, wifiWanted && (topRevealed || networkDown), animate, delay);
+    }
+
+    /**
+     * Shows or hides one top-bar icon. Animated, it pops in from small and a little to the left with a slight
+     * overshoot (each after the one before, by {@code delay} ms), or shrinks and fades away; returns the delay for
+     * the next one.
+     */
+    private int showTopIcon(View v, boolean show, boolean animate, int delay) {
+        boolean visible = v.getVisibility() == View.VISIBLE;
+        if (show && visible && v.getAlpha() == 1f) return delay;
+        if (!show && !visible) return delay;
+        v.animate().cancel();
+        if (!animate) {
+            v.setVisibility(show ? View.VISIBLE : View.GONE);
+            v.setAlpha(1f);
+            v.setScaleX(1f);
+            v.setScaleY(1f);
+            v.setTranslationX(0f);
+            return delay;
+        }
+        if (show) {
+            v.setVisibility(View.VISIBLE);
+            v.setAlpha(0f);
+            v.setScaleX(0.3f);
+            v.setScaleY(0.3f);
+            v.setTranslationX(-24 * density);
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).translationX(0f).setStartDelay(delay).setDuration(340)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(2.2f)).withEndAction(null).start();
+            return delay + 70;
+        }
+        if (v.hasFocus()) btnMore.requestFocus();
+        v.animate().alpha(0f).scaleX(0.3f).scaleY(0.3f).translationX(-16 * density).setStartDelay(0).setDuration(200)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator()).withEndAction(() -> {
+                    v.setVisibility(View.GONE);
+                    v.setAlpha(1f);
+                    v.setScaleX(1f);
+                    v.setScaleY(1f);
+                    v.setTranslationX(0f);
+                }).start();
+        return delay;
+    }
 
     /** Turns a labelled top pill into the round TopButtonIcon shape: no text, the icon centred by even padding. */
     private void makeIconOnly(TextView pill) {
