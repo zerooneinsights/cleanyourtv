@@ -104,18 +104,26 @@ final class Subscriptions {
     static boolean expiringWithin(List<Item> items, LocalDate today, int days) {
         for (Item it : items) {
             long d = ChronoUnit.DAYS.between(today, it.expires);
-            if (d >= 0 && d <= days) return true;
+            if (d <= days && (d >= 0 || expiredCounts(it))) return true;
         }
         return false;
+    }
+
+    /**
+     * A subscription you added keeps counting once it has expired (the button stays red, the one-line card keeps
+     * saying so) until you renew or remove it; an announcement's entry simply goes once its dates are past.
+     */
+    private static boolean expiredCounts(Item it) {
+        return !ANNOUNCEMENT.equals(it.type);
     }
 
     /** Expiring between today and today + DUE_WINDOW_DAYS, both included. */
     static boolean inWindow(Item it, LocalDate today) {
         long d = ChronoUnit.DAYS.between(today, it.expires);
-        return d >= 0 && d <= DUE_WINDOW_DAYS;
+        return d <= DUE_WINDOW_DAYS && (d >= 0 || expiredCounts(it));
     }
 
-    /** Those in the DUE window, soonest first; expired ones and those further out left out. */
+    /** Those in the DUE window and those expired (yours, not announcements'), oldest first; later ones left out. */
     static List<Item> visible(List<Item> items, LocalDate today) {
         List<Item> shown = new ArrayList<>();
         for (Item it : items) if (inWindow(it, today)) shown.add(it);

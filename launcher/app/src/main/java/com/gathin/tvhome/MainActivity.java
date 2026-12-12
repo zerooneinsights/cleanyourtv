@@ -489,14 +489,25 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         updateSubscriptionsAlert();
     }
 
-    /**
-     * The one-line card's fourth choice, after announcements, subscriptions due and a live cricket score: the society's
-     * newest post, "SOCIETY  Lost and found · X 000 · 4d".
-     */
+    /** The society's newest post as {text, source, time}, or null with none (NewsCard tells us). */
+    private Object[] latestSociety;
+    /** The greeting Home shows ("Good afternoon"), kept for the one-line card's last resort. */
+    private String greetingLine = "";
+
     private void onLatestSociety(Object[] latest) {
+        latestSociety = latest;
+        showBannerFallback();
+    }
+
+    /**
+     * The one-line card's last resorts, after announcements, subscriptions due and a live cricket score: the society's
+     * newest post, "SOCIETY  Lost and found · X 000 · 4d"; with none, the day's greeting ("Good afternoon").
+     */
+    private void showBannerFallback() {
         if (cricket == null) return;
+        Object[] latest = latestSociety;
         if (latest == null) {
-            cricket.setFallback(null);
+            cricket.setFallback(greetingLine.isEmpty() ? null : greetingLine);
             return;
         }
         String text = (String) latest[0];
@@ -3221,6 +3232,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     : getString(R.string.greeting_with_name, getString(res), greetingName));
             greeting.setTextColor(greetingColor);
         }
+        // The same words for the one-line card when there's nothing else to show; it follows the hour.
+        greetingLine = !festiveGreeting.isEmpty() ? festiveGreeting : greetingName.isEmpty() ? getString(res)
+                : getString(R.string.greeting_with_name, getString(res), greetingName);
+        showBannerFallback();
         if (shamsi) shamsiDate.setText(Shamsi.today(getResources()));
         if (lunar) lunarDate.setText(Lunar.today(getResources(), lunarOffset));
     }

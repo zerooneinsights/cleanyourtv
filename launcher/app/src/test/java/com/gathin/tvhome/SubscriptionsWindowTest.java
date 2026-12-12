@@ -33,13 +33,24 @@ public class SubscriptionsWindowTest {
     }
 
     @Test
-    public void onlyTodayToTwoDaysAreDue() {
+    public void expiredAndUpToTwoDaysAreDue() {
         List<Subscriptions.Item> items = Arrays.asList(
                 manual("today", TODAY), manual("in2", TODAY.plusDays(2)),
                 manual("in3", TODAY.plusDays(3)), manual("yesterday", TODAY.minusDays(1)));
         List<Subscriptions.Item> shown = Subscriptions.visible(items, TODAY);
-        assertEquals(Arrays.asList("today", "in2"), Arrays.asList(shown.get(0).name, shown.get(1).name));
-        assertEquals(2, shown.size());
+        assertEquals(Arrays.asList("yesterday", "today", "in2"),
+                Arrays.asList(shown.get(0).name, shown.get(1).name, shown.get(2).name));
+        assertEquals(3, shown.size());
+    }
+
+    @Test
+    public void expiredSubscriptionStaysOnTheCard() {
+        List<Upcoming.Entry> e = Upcoming.build(Collections.emptyList(),
+                Arrays.asList(manual("Jio", TODAY.minusDays(3)), manual("Netflix", TODAY.minusDays(1))), TODAY);
+        assertEquals(2, e.size());
+        assertEquals(Upcoming.EXPIRED, e.get(0).badge);
+        assertEquals("Jio · expired 3 days ago", e.get(0).text);
+        assertEquals("Netflix · expired yesterday", e.get(1).text);
     }
 
     @Test
@@ -49,11 +60,13 @@ public class SubscriptionsWindowTest {
     }
 
     @Test
-    public void iconRedWithinFiveDaysOnly() {
+    public void iconRedWithinFiveDaysAndWhileExpired() {
         assertTrue(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY.plusDays(5))), TODAY, 5));
         assertTrue(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY)), TODAY, 5));
         assertFalse(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY.plusDays(6))), TODAY, 5));
-        assertFalse(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY.minusDays(1))), TODAY, 5));
+        // Expired and not renewed: still red, however long ago.
+        assertTrue(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY.minusDays(1))), TODAY, 5));
+        assertTrue(Subscriptions.expiringWithin(Collections.singletonList(manual("a", TODAY.minusDays(40))), TODAY, 5));
     }
 
     @Test

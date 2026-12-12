@@ -22,6 +22,8 @@ final class Upcoming {
     static final int EVENT_WINDOW_DAYS = 3;
     static final String EVENT = "EVENT";
     static final String DUE = "DUE";
+    /** A subscription you added that has expired and not been renewed. */
+    static final String EXPIRED = "EXPIRED";
 
     static final class Entry {
         final String badge;
@@ -59,8 +61,10 @@ final class Upcoming {
                 }
             } else if (Subscriptions.inWindow(it, today)) {
                 long in = ChronoUnit.DAYS.between(today, it.expires);
-                String when = in == 0 ? "expires today" : in == 1 ? "tomorrow" : "in " + in + " days";
-                out.add(new Entry(DUE, (it.name.isEmpty() ? "Subscription" : it.name) + " · " + when, it.expires, 3));
+                String when = in < -1 ? "expired " + (-in) + " days ago" : in == -1 ? "expired yesterday"
+                        : in == 0 ? "expires today" : in == 1 ? "tomorrow" : "in " + in + " days";
+                out.add(new Entry(in < 0 ? EXPIRED : DUE, (it.name.isEmpty() ? "Subscription" : it.name) + " · " + when,
+                        it.expires, 3));
             }
         }
         out.sort(Comparator.<Entry>comparingInt(e -> e.rank).thenComparing(e -> e.when));
