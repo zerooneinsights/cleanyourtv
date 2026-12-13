@@ -599,20 +599,42 @@
                         android:textAllCaps="true" />
 
                 <!-- The date above the time ("Fri, 20-Nov"). -->
-                <TextClock
-                    android:id="@+id/dateTop"
-                    android:gravity="right"
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="2dp"
-                    android:layout_marginBottom="2dp"
-                    android:singleLine="true"
-                    android:format12Hour="EEEE, dd-MMM"
-                    android:format24Hour="EEEE, dd-MMM"
-                    android:textColor="#CCFFFFFF"
-                    android:textSize="14sp"
-                    android:fontFamily="@string/font_regular"
-                    android:includeFontPadding="false" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextClock
+                        android:id="@+id/dateTop"
+                        android:gravity="right"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="2dp"
+                        android:layout_marginBottom="2dp"
+                        android:singleLine="true"
+                        android:format12Hour="EEEE, dd-MMM"
+                        android:format24Hour="EEEE, dd-MMM"
+                        android:textColor="#CCFFFFFF"
+                        android:textSize="14sp"
+                        android:fontFamily="@string/font_regular"
+                        android:includeFontPadding="false" />
+
+                    <!-- MAINS or INVERTER (PowerMonitor, power.plug in local.properties). -->
+                    <TextView
+                        android:id="@+id/powerTag"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="10dp"
+                        android:fontFamily="@string/font_medium"
+                        android:includeFontPadding="false"
+                        android:paddingStart="7dp"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="7dp"
+                        android:paddingBottom="2dp"
+                        android:textSize="9sp"
+                        android:visibility="gone" />
+                </LinearLayout>
 
                     <LinearLayout
                         android:layout_width="wrap_content"

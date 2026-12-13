@@ -26,6 +26,8 @@ android {
         resValue 'string', 'weather_place_local', localProps.getProperty('weather.place', '')
         resValue 'string', 'weather_places_local', localProps.getProperty('weather.places', '')
         resValue 'string', 'news_places_local', localProps.getProperty('news.places', '')
+        // A smart plug on a mains-only socket, by its home network address (PowerMonitor); empty turns that off.
+        resValue 'string', 'power_plug_local', localProps.getProperty('power.plug', '')
         resValue 'string', 'commute_url_local', localProps.getProperty('commute.url', '')
         resValue 'string', 'commute_key_local', localProps.getProperty('commute.key', '')
         resValue 'string', 'commute_from_local', localProps.getProperty('commute.from', '')

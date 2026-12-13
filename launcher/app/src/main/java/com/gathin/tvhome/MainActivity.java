@@ -550,6 +550,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private void updateBanner() {
         if (cricket == null) return;
         List<CharSequence> lines = new ArrayList<>();
+        if (PowerMonitor.state() == PowerState.INVERTER) {
+            lines.add(bannerLine(new Upcoming.Entry("INVERTER", "Power cut · since "
+                    + android.text.format.DateFormat.format("h:mm a", PowerMonitor.since()),
+                    Announcements.today(), -1)));
+        }
         for (Upcoming.Entry e : Upcoming.build(announcements, Subscriptions.load(this), Announcements.today())) {
             lines.add(bannerLine(e));
         }
@@ -572,6 +577,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return s;
+    }
+
+    /** The tag beside the date: MAINS in green, INVERTER in red; gone while it isn't known. */
+    private void updatePower() {
+        TextView tag = findViewById(R.id.powerTag);
+        if (tag != null) {
+            int state = PowerMonitor.state();
+            boolean inverter = state == PowerState.INVERTER;
+            tag.setVisibility(state == PowerState.UNKNOWN ? View.GONE : View.VISIBLE);
+            tag.setText(inverter ? "INVERTER" : "MAINS");
+            tag.setTextColor(inverter ? 0xFFFFFFFF : 0xFF4ADE80);
+            android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+            pill.setColor(inverter ? 0xFFDC2626 : 0x334ADE80);
+            pill.setCornerRadius(9 * getResources().getDisplayMetrics().density);
+            tag.setBackground(pill);
+        }
+        updateBanner();
     }
 
     /** The subscriptions button red while anything is due within the next few days (or past due), else as usual. */
@@ -1404,6 +1426,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         resumed = true;
         OverlayClockService.setHomeVisible(true);
         OverlayClockService.start(this);
+        PowerMonitor.setHomeListener(this::updatePower);
         // A festival that started or ended while Home was in the background: rebuild with or without it.
         if (festive != festival.active(LocalDate.now())) {
             recreate();
@@ -1643,6 +1666,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             applyTopIcons(false);
         }
         OverlayClockService.setHomeVisible(false);
+        PowerMonitor.setHomeListener(null);
         // No UP reaches a paused Home, so a vendor-key hold it saw go down would still open its app later.
         // Only Home's own share is dropped: a key service that saw the same DOWN keeps its hold.
         RemoteKeys.release(this);

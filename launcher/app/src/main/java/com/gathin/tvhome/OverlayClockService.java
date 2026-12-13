@@ -15,11 +15,14 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
 import android.widget.TextClock;
+import android.widget.TextView;
 
 /**
  * config.xml show_overlay_clock: a small clock in the top-right corner over every app, hidden while Home is on
- * screen (Home has its own). Needs the overlay app-op, granted once over ADB:
+ * screen (Home has its own), with "INVERTER" in a red box before it for as long as the mains is out
+ * (PowerMonitor). Needs the overlay app-op, granted once over ADB:
  * appops set com.gathin.tvhome SYSTEM_ALERT_WINDOW allow
  * A foreground service, so Android 8+ does not stop it while another app is in front.
  */
@@ -31,7 +34,10 @@ public final class OverlayClockService extends Service {
     private static OverlayClockService running;
 
     private WindowManager wm;
-    private TextClock clock;
+    /** The inverter message, then the clock, on one line: below the clock it would cover apps' own corner logos. */
+    private LinearLayout overlay;
+    private TextView inverter;
+    private PowerMonitor power;
 
     /** Starts the service when the switch is on and the overlay app-op is granted; safe to call repeatedly. */
     static void start(Context ctx) {
@@ -57,7 +63,7 @@ public final class OverlayClockService extends Service {
                 .setContentTitle(getString(R.string.app_name))
                 .build());
 
-        clock = new TextClock(this);
+        TextClock clock = new TextClock(this);
         boolean is24 = ClockFormat.is24(this, Config.load(this).clockFormat);
         clock.setFormat12Hour(is24 ? "HH:mm" : "h:mm a");
         clock.setFormat24Hour(is24 ? "HH:mm" : "h:mm a");
@@ -65,6 +71,34 @@ public final class OverlayClockService extends Service {
         clock.setTextColor(0xCCFFFFFF);
         // A soft shadow keeps it readable over white scenes without a box around it.
         clock.setShadowLayer(4f, 0f, 1f, 0xCC000000);
+
+        inverter = new TextView(this);
+        inverter.setText("INVERTER");
+        inverter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        inverter.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        inverter.setTextColor(0xFFFFFFFF);
+        inverter.setIncludeFontPadding(false);
+        // An alert: white on solid red with a thin white edge, so it reads over any picture.
+        float dp = getResources().getDisplayMetrics().density;
+        inverter.setPadding(Math.round(11 * dp), Math.round(5 * dp), Math.round(11 * dp), Math.round(5 * dp));
+        android.graphics.drawable.GradientDrawable box = new android.graphics.drawable.GradientDrawable();
+        box.setColor(0xFFD32F2F);
+        box.setCornerRadius(6 * dp);
+        box.setStroke(Math.max(1, Math.round(dp)), 0xE6FFFFFF);
+        inverter.setBackground(box);
+        inverter.setVisibility(View.GONE);
+
+        overlay = new LinearLayout(this);
+        overlay.setOrientation(LinearLayout.HORIZONTAL);
+        // Room for the box all the time, so the clock doesn't move when it comes and goes.
+        overlay.setGravity(Gravity.CENTER_VERTICAL);
+        overlay.setMinimumHeight(Math.round(28 * dp));
+        LinearLayout.LayoutParams before = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        before.setMarginEnd(Math.round(10 * getResources().getDisplayMetrics().density));
+        overlay.addView(inverter, before);
+        overlay.addView(clock, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -75,15 +109,21 @@ public final class OverlayClockService extends Service {
         lp.gravity = Gravity.TOP | Gravity.END;
         float density = getResources().getDisplayMetrics().density;
         lp.x = Math.round(24 * density);
-        lp.y = Math.round(14 * density);
+        lp.y = Math.round(8 * density);
         wm = getSystemService(WindowManager.class);
-        wm.addView(clock, lp);
+        wm.addView(overlay, lp);
         running = this;
         applyVisibility();
+        power = new PowerMonitor(this, () -> {
+            if (inverter != null) {
+                inverter.setVisibility(PowerMonitor.state() == PowerState.INVERTER ? View.VISIBLE : View.GONE);
+            }
+        });
+        power.start();
     }
 
     private void applyVisibility() {
-        MAIN.post(() -> { if (clock != null) clock.setVisibility(homeVisible ? View.GONE : View.VISIBLE); });
+        MAIN.post(() -> { if (overlay != null) overlay.setVisibility(homeVisible ? View.GONE : View.VISIBLE); });
     }
 
     @Override
@@ -94,8 +134,10 @@ public final class OverlayClockService extends Service {
     @Override
     public void onDestroy() {
         running = null;
-        if (clock != null) wm.removeView(clock);
-        clock = null;
+        if (power != null) power.stop();
+        if (overlay != null) wm.removeView(overlay);
+        overlay = null;
+        inverter = null;
         super.onDestroy();
     }
 
