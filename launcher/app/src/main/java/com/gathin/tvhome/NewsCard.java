@@ -827,7 +827,9 @@ final class NewsCard {
             if (text.isEmpty() || excluded(text)) continue;
             Story s = new Story();
             s.title = text;
-            s.source = post.optString("handle");
+            // The poster's flat and, from the society script, whether they're the owner or a tenant: "X 000 · Tenant".
+            String role = post.optString("role").trim();
+            s.source = post.optString("handle") + (role.isEmpty() ? "" : " · " + role);
             s.announcement = post.optBoolean("announcement");
             // The post's own time from its x.com link (the status ID carries it to the millisecond); the email's
             // date only without one, as the emails' layout varies and some carry no date at all.
